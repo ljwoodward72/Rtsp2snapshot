@@ -1,0 +1,113 @@
+import http.server
+import socketserver
+import subprocess
+import threading
+import os
+import time
+import signal
+
+# -------------------------------
+# CONFIGURATION
+# -------------------------------
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+os.chdir(BASE_DIR)
+
+SNAPSHOT_FILE = "snapshot.jpg"
+
+FFMPEG = r"C:\Users\USER\Downloads\ffmpeg-8.0-essentials_build\ffmpeg-8.0-essentials_build\bin\ffmpeg.exe" #FFMPEG LOCATION
+RTSP_URL = "rtsp://<USER>:<PASSWORD>@0.0.0.0/stream1" #RTSP USER:PASSWORD:IPADD/STREAM1
+
+PORT = 5005 #CHOOSE PORT
+
+
+# -------------------------------
+# FFmpeg SNAPSHOT PROCESS
+# -------------------------------
+def run_ffmpeg_snapshot():
+    print("[FFMPEG] Starting continuous snapshot writer")
+
+    cmd = [
+        FFMPEG,
+
+        # RTSP tuning (important for Tapo)
+        "-rtsp_transport", "tcp",
+        "-fflags", "nobuffer",
+        "-flags", "low_delay",
+
+        "-i", RTSP_URL,
+
+        # continuously overwrite snapshot.jpg
+        "-vf", "scale=1280:-1",
+        "-q:v", "5",
+        "-update", "1",
+        "-f", "image2",
+        SNAPSHOT_FILE
+    ]
+
+    # run forever
+    subprocess.run(cmd)
+
+
+# -------------------------------
+# HTTP HANDLER
+# -------------------------------
+class SnapshotHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if not self.path.startswith("/snapshot.jpg"):
+            self.send_error(404)
+            return
+
+        # wait for first frame (max 5s)
+        for _ in range(50):
+            if os.path.exists(SNAPSHOT_FILE):
+                break
+            time.sleep(0.1)
+
+        if not os.path.exists(SNAPSHOT_FILE):
+            self.send_error(503, "Snapshot not ready")
+            return
+
+        self.send_response(200)
+        self.send_header("Content-Type", "image/jpeg")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+
+        with open(SNAPSHOT_FILE, "rb") as f:
+            self.wfile.write(f.read())
+
+
+# -------------------------------
+# HTTP SERVER
+# -------------------------------
+def start_server():
+    print(f"[HTTP] Snapshot available at http://localhost:{PORT}/snapshot.jpg")
+    server = socketserver.ThreadingTCPServer(("", PORT), SnapshotHandler)
+    server.serve_forever()
+
+
+# -------------------------------
+# CLEAN SHUTDOWN
+# -------------------------------
+def shutdown(sig, frame):
+    print("\n[SHUTDOWN]")
+    os._exit(0)
+
+
+signal.signal(signal.SIGINT, shutdown)
+signal.signal(signal.SIGTERM, shutdown)
+
+
+# -------------------------------
+# MAIN
+# -------------------------------
+if __name__ == "__main__":
+    print("RTSP → snapshot.jpg server starting")
+
+    threading.Thread(
+        target=run_ffmpeg_snapshot,
+        daemon=True
+    ).start()
+
+    start_server()
